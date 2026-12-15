@@ -1,8 +1,10 @@
 # Mantiene despierto el proyecto de Supabase del ranking online.
 # Supabase pausa los proyectos gratis que pasan una semana sin actividad en la base de datos.
-# Esto lee el ranking cada 2 días (una consulta real a la base), con la misma URL y clave pública
-# que usa el juego (src/rankingConfig.js). Si la consulta falla, la ejecución queda en rojo y
-# GitHub le manda un mail al dueño del repo.
+# Esto lee el ranking todos los días (una consulta real a la base), con la misma URL y clave pública
+# que usa el juego (src/rankingConfig.js). Igual se pausó el 15/12/2026 con lecturas cada 2 días,
+# así que ahora va diario y, si la base no responde, la reactiva sola con la API de Supabase
+# (secret SUPABASE_ACCESS_TOKEN del repo: token personal de supabase.com/dashboard/account/tokens).
+# Sin ese secret, si falla, la ejecución queda en rojo y GitHub le manda un mail al dueño del repo.
 #
 # Además: GitHub apaga los workflows programados de un repo público que pasa 60 días sin commits.
 # Si el último commit tiene más de 45 días, se hace un commit chiquito (.github/despierto.txt)
@@ -11,7 +13,7 @@ name: Supabase despierto
 
 on:
   schedule:
-    - cron: '17 11 */2 * *'     # cada 2 días, 8:17 de Uruguay
+    - cron: '17 11 * * *'       # todos los días, 8:17 de Uruguay
   workflow_dispatch:             # y a mano, desde la pestaña Actions
 
 permissions:
@@ -24,6 +26,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Consultar el ranking
+        id: ping
+        continue-on-error: true
         run: |
           URL=$(sed -n "s/^ *url: *'\(.*\)',* *$/\1/p" src/rankingConfig.js | head -1)
           KEY=$(sed -n "s/^ *key: *'\(.*\)',* *$/\1/p" src/rankingConfig.js | head -1)
@@ -34,13 +38,34 @@ jobs:
           for i in 1 2 3; do
             CODE=$(curl -s -o respuesta.json -w '%{http_code}' \
               "$URL/rest/v1/ranking?select=id,puntos&order=puntos.desc&limit=5" \
-              -H "apikey: $KEY")
+              -H "apikey: $KEY" || true)
             echo "Intento $i: HTTP $CODE"
             if [ "$CODE" = "200" ]; then cat respuesta.json; echo; exit 0; fi
             sleep 20
           done
-          echo "::error::Supabase no respondió. Si el proyecto quedó pausado, entrá a supabase.com y tocá 'Resume project'."
+          echo "::warning::Supabase no respondió (probablemente quedó pausado)."
           exit 1
+
+      - name: Reactivar Supabase si quedó pausado
+        if: steps.ping.outcome == 'failure'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+            echo "::error::Supabase no respondió y no está el secret SUPABASE_ACCESS_TOKEN para reactivarlo solo. Entrá a supabase.com y tocá 'Resume project'."
+            exit 1
+          fi
+          URL=$(sed -n "s/^ *url: *'\(.*\)',* *$/\1/p" src/rankingConfig.js | head -1)
+          REF=$(echo "$URL" | sed -n 's#https://\([a-z0-9]*\)\.supabase\.co.*#\1#p')
+          CODE=$(curl -s -o r.json -w '%{http_code}' -X POST \
+            "https://api.supabase.com/v1/projects/$REF/restore" \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN")
+          echo "Reactivar $REF: HTTP $CODE"; cat r.json; echo
+          if [ "$CODE" -ge 300 ]; then
+            echo "::error::No se pudo reactivar. Entrá a supabase.com y tocá 'Resume project'."
+            exit 1
+          fi
+          echo "::warning::Supabase estaba pausado y se pidió reactivarlo. Tarda unos minutos."
 
       - name: Evitar que GitHub apague este aviso
         run: |
